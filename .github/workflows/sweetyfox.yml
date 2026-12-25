@@ -48,8 +48,8 @@ jobs:
                   applicationId 'uz.jarvis'
                   minSdk 26
                   targetSdk 34
-                  versionCode 6
-                  versionName '6.0'
+                  versionCode 8
+                  versionName '8.0'
                   ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
               }
           }
@@ -247,9 +247,10 @@ jobs:
               private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String[] words) {
                   if (node == null) return null;
                   if (node.isVisibleToUser()) {
-                      String label = FoxService.clean(node.getText() + " " + node.getContentDescription());
+                      String label = Lang.latin(FoxService.clean(
+                      node.getText() + " " + node.getContentDescription()));
                       for (String w : words) {
-                          if (label.contains(w)) return node;
+                          if (label.contains(Lang.latin(w))) return node;
                       }
                   }
                   for (int i = 0; i < node.getChildCount(); i++) {
@@ -891,6 +892,8 @@ jobs:
                       }
                       setArmed(false);
                       String c = clean(command);
+                      if (answerOffline(c)) return;
+                      if (openChat(command)) return;
                       boolean sentence = command.split(" ").length > 4
                               && !command.startsWith("yoz ") && !command.startsWith("bos ")
                               && !command.startsWith("qidir ") && !command.endsWith(" och")
@@ -903,7 +906,85 @@ jobs:
                       say("tushunmadim");
                   }
 
-                  private String key() {
+                  private boolean has(String c, String... words) {
+                  for (String w : words) {
+                      if (c.contains(w)) return true;
+                  }
+                  return false;
+              }
+
+              private String pick(String uz, String ru, String en) {
+                  return lang.equals("ru") ? ru : lang.equals("en") ? en : uz;
+              }
+
+              private boolean answerOffline(String c) {
+                  java.util.Date now = new java.util.Date();
+                  String answer;
+                  if (has(c, "soatnecha", "soatnechi", "которыйчас", "сколькувремени",
+                          "сколькоэтовремени", "сколькосейчасвремени", "whattime")) {
+                      answer = pick("Soat ", "Сейчас ", "It is ")
+                              + new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                                      .format(now);
+                  } else if (has(c, "qaysisana", "bugunqaysi", "bugunnechan", "какоесегодня",
+                          "какаядата", "whatdate", "whatday", "todaysdate")) {
+                      answer = pick("Bugun ", "Сегодня ", "Today is ")
+                              + new java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.US)
+                                      .format(now);
+                  } else if (has(c, "batareya", "quvvat", "заряд", "батаре", "battery")) {
+                      int level = getSystemService(android.os.BatteryManager.class)
+                              .getIntProperty(
+                                      android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                      answer = pick("Batareya ", "Заряд ", "Battery ") + level + "%";
+                  } else if (has(c, "isming", "kimsan", "тызовут", "теязовут", "ктоты",
+                          "yourname", "whoareyou")) {
+                      answer = pick("Men Sweety Foxman.", "Я Свити Фокс.", "I am Sweety Fox.");
+                  } else if (c.equals("salom") || c.equals("привет") || c.equals("hello")) {
+                      answer = pick("Salom!", "Привет!", "Hello!");
+                  } else if (has(c, "rahmat", "спасибо", "thank")) {
+                      answer = pick("Arzimaydi!", "Пожалуйста!", "You're welcome!");
+                  } else {
+                      return false;
+                  }
+                  show(answer);
+                  speak(answer);
+                  return true;
+              }
+
+              // "telegram ali chati", "instagram chat"
+              private boolean openChat(String command) {
+                  boolean insta = has(command, "insta", "инста");
+                  boolean telegram = has(command, "teleg", "telig", "телег");
+                  if ((!insta && !telegram) || !has(command, "chat", "chot", "чат")) return false;
+
+                  StringBuilder name = new StringBuilder();
+                  for (String word : command.split(" ")) {
+                      if (!has(word, "insta", "инста", "teleg", "telig", "телег", "chat", "chot", "чат")
+                              && !word.matches("kir|kirgin|och|open|открой|зайди")) {
+                          name.append(word);
+                      }
+                  }
+                  if (!openApp(insta ? "instagram" : "telegram")) return true;
+                  String who = name.toString();
+                  if (insta) {
+                      handler.postDelayed(() -> tapLater("direct", "message", "сообщ", "xabar"),
+                              3000);
+                  }
+                  if (!who.isEmpty()) {
+                      handler.postDelayed(() -> tapLater(clean(who)), insta ? 6000 : 3000);
+                  }
+                  return true;
+              }
+
+              private void tapLater(String... words) {
+                  if (dead) return;
+                  if (ControlService.instance == null) {
+                      toast("Ilovada “Boshqaruv ruxsati”ni yoqing");
+                  } else if (!ControlService.instance.tap(words)) {
+                      toast("Ekranda topilmadi: " + words[0]);
+                  }
+              }
+
+              private String key() {
                   return getSharedPreferences("fox", MODE_PRIVATE).getString("key", "");
               }
 
@@ -1224,9 +1305,20 @@ jobs:
         run: |
           pip install edge-tts
           mkdir -p app/src/main/assets/ovoz-uz app/src/main/assets/ovoz-ru app/src/main/assets/ovoz-en
+          # 4 marta urinadi; chiqmasa o'sha iborasiz davom etadi
           gapir() {
-            edge-tts --voice "$2" --pitch="$3" --text "$5" \
-              --write-media "app/src/main/assets/ovoz-$1/$4.mp3"
+            out="app/src/main/assets/ovoz-$1/$4.mp3"
+            pitch="$3"
+            for urinish in 1 2 3 4; do
+              if edge-tts --voice "$2" --pitch="$pitch" --text "$5" --write-media "$out" \
+                  && [ -s "$out" ]; then
+                return 0
+              fi
+              sleep $((urinish * 5))
+              if [ "$urinish" -ge 2 ]; then pitch="+0Hz"; fi
+            done
+            rm -f "$out"
+            echo "::warning::Ovoz yasalmadi: $1 $4"
           }
           uz() { gapir uz uz-UZ-MadinaNeural +25Hz "$1" "$2"; }
           ru() { gapir ru ru-RU-SvetlanaNeural +25Hz "$1" "$2"; }

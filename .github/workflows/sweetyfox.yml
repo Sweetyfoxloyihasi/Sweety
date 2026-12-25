@@ -17,7 +17,7 @@ jobs:
 
       - name: Loyiha fayllarini yaratish
         run: |
-          mkdir -p app/src/main/java/uz/jarvis app/src/main/assets
+          mkdir -p app/src/main/java/uz/jarvis app/src/main/assets app/src/main/res/xml app/src/main/res/values
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -48,8 +48,8 @@ jobs:
                   applicationId 'uz.jarvis'
                   minSdk 26
                   targetSdk 34
-                  versionCode 3
-                  versionName '3.0'
+                  versionCode 6
+                  versionName '6.0'
                   ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
               }
           }
@@ -62,14 +62,21 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <queries>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
                   <package android:name="org.telegram.messenger"/>
                   <package android:name="org.telegram.messenger.web"/>
                   <package android:name="com.instagram.android"/>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
               </queries>
               <application android:label="Sweety Fox"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -81,6 +88,14 @@ jobs:
                   </activity>
                   <service android:name=".FoxService" android:exported="false"
                       android:foregroundServiceType="microphone"/>
+                  <service android:name=".ControlService" android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice"
+                          android:resource="@xml/control"/>
+                  </service>
               </application>
           </manifest>
           EOF
@@ -187,6 +202,277 @@ jobs:
           }
           EOF
 
+          cat > app/src/main/java/uz/jarvis/ControlService.java <<'EOF'
+          package uz.jarvis;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Path;
+          import android.os.Bundle;
+          import android.util.DisplayMetrics;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+
+          public class ControlService extends AccessibilityService {
+              public static ControlService instance;
+
+              @Override protected void onServiceConnected() { instance = this; }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
+              @Override public void onInterrupt() { }
+
+              @Override
+              public boolean onUnbind(android.content.Intent intent) {
+                  instance = null;
+                  return false;
+              }
+
+              public boolean scroll(boolean down) {
+                  DisplayMetrics m = getResources().getDisplayMetrics();
+                  float x = m.widthPixels / 2f;
+                  float low = m.heightPixels * 0.75f, high = m.heightPixels * 0.3f;
+                  Path path = new Path();
+                  path.moveTo(x, down ? low : high);
+                  path.lineTo(x, down ? high : low);
+                  return dispatchGesture(new GestureDescription.Builder()
+                          .addStroke(new GestureDescription.StrokeDescription(path, 0, 300))
+                          .build(), null, null);
+              }
+
+              public boolean tap(String... words) {
+                  AccessibilityNodeInfo node = find(getRootInActiveWindow(), words);
+                  while (node != null && !node.isClickable()) node = node.getParent();
+                  return node != null && node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+              }
+
+              private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String[] words) {
+                  if (node == null) return null;
+                  if (node.isVisibleToUser()) {
+                      String label = FoxService.clean(node.getText() + " " + node.getContentDescription());
+                      for (String w : words) {
+                          if (label.contains(w)) return node;
+                      }
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) {
+                      AccessibilityNodeInfo found = find(node.getChild(i), words);
+                      if (found != null) return found;
+                  }
+                  return null;
+              }
+
+              public boolean write(String text) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  AccessibilityNodeInfo field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (field == null) return false;
+                  Bundle args = new Bundle();
+                  args.putCharSequence(
+                          AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+              }
+          }
+          EOF
+
+          cat > app/src/main/res/xml/control.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
+              android:description="@string/control"/>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="control">Sweety Fox ovozli buyruq bilan ekranni boshqaradi.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/uz/jarvis/Lang.java <<'EOF'
+          package uz.jarvis;
+
+          public class Lang {
+              public static boolean isWake(String word, String lang) {
+                  if (lang.equals("en")) return word.startsWith("fox");
+                  if (lang.equals("ru")) return word.startsWith("лис");
+                  return word.contains("tulki");
+              }
+
+              // Ruscha va inglizcha buyruqni o'zbekcha shaklga o'giradi
+              public static String toUz(String s, String lang) {
+                  if (lang.equals("en")) {
+                      if (s.startsWith("search ")) return "qidir " + s.substring(7);
+                      if (s.startsWith("open ")) return s.substring(5) + " och";
+                      if (s.startsWith("type ")) return "yoz " + s.substring(5);
+                      if (s.startsWith("tap ")) return "bos " + s.substring(4);
+                      if (s.startsWith("click ")) return "bos " + s.substring(6);
+                      if (s.equals("send")) return "yubor";
+                      if (s.contains("back")) return "orqaga";
+                      if (s.contains("home")) return "bosh ekran";
+                      if (s.contains("recent")) return "oxirgi ilova";
+                      if (s.contains("notification")) return "bildirish";
+                      if (s.contains("quick settings")) return "tezkor";
+                      if (s.contains("screenshot") || s.contains("screen shot")) return "skrin";
+                      if (s.contains("lock")) return "qulfla";
+                      if (s.contains("flashlight") || s.contains("flash light")) {
+                          return s.contains("off") ? "fonar ochir" : "fonar";
+                      }
+                      if (s.contains("volume")) return s.contains("down") ? "ovoz past" : "ovoz";
+                      if (s.contains("down")) return "pastga";
+                      if (s.contains("up")) return "tepaga";
+                  } else if (lang.equals("ru")) {
+                      if (s.startsWith("найди ")) return "qidir " + s.substring(6);
+                      if (s.startsWith("открой ")) return s.substring(7) + " och";
+                      if (s.startsWith("напиши ")) return "yoz " + s.substring(7);
+                      if (s.startsWith("нажми ")) return "bos " + s.substring(6);
+                      if (s.startsWith("отправ")) return "yubor";
+                      if (s.contains("назад")) return "orqaga";
+                      if (s.contains("домой")) return "bosh ekran";
+                      if (s.contains("недавн")) return "oxirgi ilova";
+                      if (s.contains("уведомлен")) return "bildirish";
+                      if (s.contains("панель")) return "tezkor";
+                      if (s.contains("скрин")) return "skrin";
+                      if (s.contains("блок")) return "qulfla";
+                      if (s.contains("фонар")) return s.contains("выключ") ? "fonar ochir" : "fonar";
+                      if (s.contains("громче")) return "ovoz";
+                      if (s.contains("тише")) return "ovoz past";
+                      if (s.contains("вниз")) return "pastga";
+                      if (s.contains("вверх")) return "tepaga";
+                  }
+                  return s;
+              }
+
+              // "телеграм" -> "telegram"
+              public static String latin(String s) {
+                  String from = "абвгдежзийклмнопрстуфхцчшщыэюя";
+                  String[] to = {"a","b","v","g","d","e","j","z","i","y","k","l","m","n","o","p",
+                          "r","s","t","u","f","h","ts","ch","sh","sh","i","e","yu","ya"};
+                  StringBuilder out = new StringBuilder();
+                  for (char c : s.toCharArray()) {
+                      int i = from.indexOf(c);
+                      if (i >= 0) out.append(to[i]);
+                      else if (c != 'ь' && c != 'ъ') out.append(c);
+                  }
+                  return out.toString();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/uz/jarvis/Ai.java <<'EOF'
+          package uz.jarvis;
+
+          import android.util.Base64;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.Iterator;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class Ai {
+              private static final String BASE = "https://generativelanguage.googleapis.com/v1beta/";
+              private final JSONArray history = new JSONArray();
+
+              public synchronized String ask(String key, String lang, String question) throws Exception {
+                  String language = lang.equals("ru") ? "Russian"
+                          : lang.equals("en") ? "English" : "Uzbek (Latin script)";
+                  String rules = "You are Sweety Fox, a cheerful, kind voice assistant. Reply in "
+                          + language + " with 1-3 short sentences of plain text. The question comes "
+                          + "from speech recognition and may contain mistakes.";
+
+                  JSONObject user = turn("user", question);
+                  JSONArray contents = new JSONArray();
+                  for (int i = Math.max(0, history.length() - 10); i < history.length(); i++) {
+                      contents.put(history.get(i));
+                  }
+                  contents.put(user);
+                  JSONObject body = new JSONObject()
+                          .put("system_instruction", new JSONObject().put("parts", parts(rules)))
+                          .put("contents", contents);
+
+                  JSONObject answer = post("models/gemini-3.8-flash:generateContent", key, body);
+                  JSONArray got = answer.getJSONArray("candidates").getJSONObject(0)
+                          .getJSONObject("content").getJSONArray("parts");
+                  StringBuilder text = new StringBuilder();
+                  for (int i = 0; i < got.length(); i++) {
+                      text.append(got.getJSONObject(i).optString("text"));
+                  }
+                  history.put(user);
+                  history.put(turn("model", text.toString()));
+                  return text.toString().trim();
+              }
+
+              // Javobni ovozga aylantiradi (WAV)
+              public byte[] voice(String key, String text) throws Exception {
+                  JSONObject content = new JSONObject().put("type", "text").put("text", text);
+                  JSONObject input = new JSONObject().put("type", "user_input")
+                          .put("content", new JSONArray().put(content));
+                  JSONObject body = new JSONObject()
+                          .put("model", "gemini-3.8-flash-lite-tts")
+                          .put("input", new JSONArray().put(input))
+                          .put("response_format", new JSONObject().put("type", "audio"))
+                          .put("generation_config", new JSONObject().put("speech_config",
+                                  new JSONArray().put(new JSONObject().put("voice", "Leda"))));
+                  String data = audio(post("interactions", key, body));
+                  if (data == null) throw new Exception("ovoz kelmadi");
+                  return Base64.decode(data, Base64.DEFAULT);
+              }
+
+              private static String audio(Object node) throws Exception {
+                  if (node instanceof JSONObject) {
+                      JSONObject o = (JSONObject) node;
+                      Object data = o.opt("data");
+                      if (data instanceof String && ((String) data).length() > 1000) return (String) data;
+                      for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                          String found = audio(o.get(it.next()));
+                          if (found != null) return found;
+                      }
+                  } else if (node instanceof JSONArray) {
+                      JSONArray a = (JSONArray) node;
+                      for (int i = 0; i < a.length(); i++) {
+                          String found = audio(a.get(i));
+                          if (found != null) return found;
+                      }
+                  }
+                  return null;
+              }
+
+              private static JSONArray parts(String text) throws Exception {
+                  return new JSONArray().put(new JSONObject().put("text", text));
+              }
+
+              private static JSONObject turn(String role, String text) throws Exception {
+                  return new JSONObject().put("role", role).put("parts", parts(text));
+              }
+
+              private static JSONObject post(String path, String key, JSONObject body) throws Exception {
+                  HttpURLConnection c = (HttpURLConnection) new URL(BASE + path).openConnection();
+                  try {
+                      c.setConnectTimeout(15000);
+                      c.setReadTimeout(40000);
+                      c.setDoOutput(true);
+                      c.setRequestProperty("Content-Type", "application/json");
+                      c.setRequestProperty("x-goog-api-key", key);
+                      try (OutputStream out = c.getOutputStream()) {
+                          out.write(body.toString().getBytes("UTF-8"));
+                      }
+                      int code = c.getResponseCode();
+                      if (code != 200) throw new Exception("AI xatosi " + code);
+                      try (InputStream in = c.getInputStream()) {
+                          ByteArrayOutputStream all = new ByteArrayOutputStream();
+                          byte[] buffer = new byte[8192];
+                          int n;
+                          while ((n = in.read(buffer)) > 0) all.write(buffer, 0, n);
+                          return new JSONObject(all.toString("UTF-8"));
+                      }
+                  } finally {
+                      c.disconnect();
+                  }
+              }
+          }
+          EOF
+
           cat > app/src/main/java/uz/jarvis/MainActivity.java <<'EOF'
           package uz.jarvis;
 
@@ -201,9 +487,12 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.provider.Settings;
+          import android.text.InputType;
           import android.view.Gravity;
+          import android.widget.EditText;
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
+          import android.widget.ScrollView;
           import android.widget.TextView;
           import android.widget.Toast;
 
@@ -226,11 +515,33 @@ jobs:
                   add(page, status, 4);
                   type(status, "> offline tizim tayyor_", 0);
 
-                  TextView help = label("“Tulki, Telegramni och”\n“Tulki, Instagramni och”\n\n"
-                          + "yoki 🦊 tugmani bosib buyruq ayting", 17, Color.WHITE);
+                  TextView help = label("Avval “Tulki” deng:\n\n"
+                          + "telegramni och • orqaga\nbosh ekran • pastga • tepaga\n"
+                          + "fonarni yoq • ovoz baland\nskrinshot • qulfla\n"
+                          + "bos qidirish • yoz salom • yubor\nqidir ob-havo (internet)\n\n"
+                          + "RU: “Лиса, открой ютуб”\nEN: “Fox, open YouTube”", 15, Color.WHITE);
                   help.setPadding(dp(20), dp(20), dp(20), dp(20));
                   help.setBackground(rounded("#E6031208"));
                   add(page, help, 28);
+
+                  String current = getSharedPreferences("fox", MODE_PRIVATE)
+                          .getString("lang", "uz");
+                  LinearLayout row = new LinearLayout(this);
+                  String[][] langs = {{"uz", "O‘zbek"}, {"ru", "Русский"}, {"en", "English"}};
+                  for (String[] l : langs) {
+                      TextView b = label(l[1], 15, Color.WHITE);
+                      b.setPadding(0, dp(14), 0, dp(14));
+                      b.setBackground(rounded(l[0].equals(current) ? "#00C853" : "#E6031208"));
+                      b.setOnClickListener(v -> {
+                          getSharedPreferences("fox", MODE_PRIVATE).edit()
+                                  .putString("lang", l[0]).apply();
+                          stopService(new Intent(this, FoxService.class));
+                          recreate();
+                      });
+                      row.addView(b, new LinearLayout.LayoutParams(0,
+                              LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                  }
+                  page.addView(row);
 
                   TextView on = label("Yoqish", 18, Color.WHITE);
                   on.setBackground(rounded("#00C853"));
@@ -244,9 +555,55 @@ jobs:
                   off.setOnClickListener(v -> stopService(new Intent(this, FoxService.class)));
                   add(page, off, 8);
 
+                  TextView access = label("Boshqaruv ruxsati", 16, Color.parseColor("#00E5FF"));
+                  access.setPadding(0, dp(16), 0, dp(16));
+                  access.setBackground(rounded("#E6031208"));
+                  access.setOnClickListener(v -> startActivity(
+                          new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  add(page, access, 8);
+
+                  EditText key = input("AI kalitini shu yerga qo'ying");
+                  key.setInputType(InputType.TYPE_CLASS_TEXT
+                          | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  key.setText(getSharedPreferences("fox", MODE_PRIVATE).getString("key", ""));
+                  add(page, key, 20);
+
+                  TextView save = label("Kalitni saqlash", 15, Color.parseColor("#00E5FF"));
+                  save.setPadding(0, dp(12), 0, dp(12));
+                  save.setBackground(rounded("#E6031208"));
+                  save.setOnClickListener(v -> {
+                      getSharedPreferences("fox", MODE_PRIVATE).edit()
+                              .putString("key", key.getText().toString().trim()).apply();
+                      Toast.makeText(this, "Saqlandi", Toast.LENGTH_SHORT).show();
+                  });
+                  add(page, save, 8);
+
+                  EditText question = input("Savol yozing...");
+                  add(page, question, 16);
+
+                  TextView send = label("So‘rash", 16, Color.WHITE);
+                  send.setPadding(0, dp(14), 0, dp(14));
+                  send.setBackground(rounded("#00C853"));
+                  send.setOnClickListener(v -> {
+                      String q = question.getText().toString().trim();
+                      if (q.isEmpty()) return;
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                              != PackageManager.PERMISSION_GRANTED
+                              || !Settings.canDrawOverlays(this)) {
+                          turnOn();
+                          return;
+                      }
+                      startForegroundService(new Intent(this, FoxService.class)
+                              .setAction("ask").putExtra("q", q));
+                      question.setText("");
+                  });
+                  add(page, send, 8);
+
                   FrameLayout root = new FrameLayout(this);
                   root.addView(new MatrixView(this));
-                  root.addView(page);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(page);
+                  root.addView(scroll);
                   setContentView(root);
               }
 
@@ -299,6 +656,16 @@ jobs:
                   return d;
               }
 
+              private EditText input(String hint) {
+                  EditText e = new EditText(this);
+                  e.setHint(hint);
+                  e.setTextColor(Color.WHITE);
+                  e.setHintTextColor(Color.parseColor("#7CFFB0"));
+                  e.setPadding(dp(18), dp(12), dp(18), dp(12));
+                  e.setBackground(rounded("#E6031208"));
+                  return e;
+              }
+
               private void add(LinearLayout page, TextView view, int top) {
                   LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT,
@@ -312,15 +679,24 @@ jobs:
           cat > app/src/main/java/uz/jarvis/FoxService.java <<'EOF'
           package uz.jarvis;
 
+          import android.accessibilityservice.AccessibilityService;
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
           import android.app.PendingIntent;
           import android.app.Service;
           import android.content.Intent;
+          import android.content.pm.ActivityInfo;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
           import android.content.pm.ServiceInfo;
           import android.content.res.AssetFileDescriptor;
           import android.graphics.PixelFormat;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.media.AudioManager;
+          import android.net.ConnectivityManager;
+          import android.net.Uri;
           import android.media.MediaPlayer;
           import android.os.Build;
           import android.os.Handler;
@@ -332,6 +708,7 @@ jobs:
           import android.view.View;
           import android.view.WindowManager;
           import android.widget.Toast;
+          import java.util.function.Predicate;
           import org.json.JSONObject;
           import org.vosk.Model;
           import org.vosk.Recognizer;
@@ -349,7 +726,12 @@ jobs:
               private WindowManager windows;
               private BubbleView bubble;
               private boolean armed;
+              private String lang = "uz";
+              private final Ai ai = new Ai();
+              private android.speech.tts.TextToSpeech tts;
+              private android.widget.TextView card;
               private boolean dead;
+              private final Runnable hide = () -> hideCard();
 
               @Override
               public IBinder onBind(Intent intent) { return null; }
@@ -375,13 +757,19 @@ jobs:
                       startForeground(1, n);
                   }
                   showBubble();
-                  StorageService.unpack(this, "model-uz", "model", this::ready,
+                  lang = getSharedPreferences("fox", MODE_PRIVATE).getString("lang", "uz");
+                  tts = new android.speech.tts.TextToSpeech(this, status -> { });
+                  lang = getSharedPreferences("fox", MODE_PRIVATE).getString("lang", "uz");
+                  StorageService.unpack(this, "model-" + lang, "model-" + lang, this::ready,
                           e -> toast("Model xatosi: " + e.getMessage()));
               }
 
               @Override
               public int onStartCommand(Intent intent, int flags, int id) {
                   if (intent != null && "stop".equals(intent.getAction())) stopSelf();
+                  if (intent != null && "ask".equals(intent.getAction())) {
+                      askAi(intent.getStringExtra("q"));
+                  }
                   return START_NOT_STICKY;
               }
 
@@ -463,7 +851,7 @@ jobs:
                       player.release();
                       player = null;
                   }
-                  try (AssetFileDescriptor f = getAssets().openFd("ovoz/" + name + ".mp3")) {
+                  try (AssetFileDescriptor f = getAssets().openFd("ovoz-" + lang + "/" + name + ".mp3")) {
                       if (speech != null) speech.setPause(true);
                       player = new MediaPlayer();
                       player.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
@@ -485,35 +873,311 @@ jobs:
                   } catch (Exception ignored) { }
                   if (said.isEmpty()) return;
 
-                  String joined = said.replace(" ", "");
-                  boolean called = joined.contains("tulki");
-                  if (!called && !armed) return;
-                  toast("Eshitdim: " + said);
-
-                  if (joined.contains("teleg") || joined.contains("telig")
-                          || joined.contains("телег")) {
-                      done("telegram", "org.telegram.messenger", "org.telegram.messenger.web");
-                  } else if (joined.contains("insta") || joined.contains("инста")) {
-                      done("instagram", "com.instagram.android");
-                  } else if (called && joined.length() < 8) {
-                      arm();
-                  } else {
-                      say("tushunmadim");
+                  boolean called = false;
+                  for (String word : said.split(" ")) {
+                      if (Lang.isWake(word, lang)) called = true;
                   }
-              }
+                  if (!called && !armed) return;
+                      toast("Eshitdim: " + said);
 
-              private void done(String voice, String... packages) {
-                  setArmed(false);
-                  for (String name : packages) {
-                      Intent i = getPackageManager().getLaunchIntentForPackage(name);
-                      if (i != null) {
-                          say(voice);
-                          startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      StringBuilder rest = new StringBuilder();
+                      for (String word : said.split(" ")) {
+                          if (!Lang.isWake(word, lang)) rest.append(word).append(' ');
+                      }
+                      String command = Lang.toUz(rest.toString().trim(), lang);
+                      if (command.isEmpty()) {
+                          arm();
                           return;
                       }
+                      setArmed(false);
+                      String c = clean(command);
+                      boolean sentence = command.split(" ").length > 4
+                              && !command.startsWith("yoz ") && !command.startsWith("bos ")
+                              && !command.startsWith("qidir ") && !command.endsWith(" och")
+                              && !command.endsWith(" kir");
+                      if (!sentence && run(command, c)) return;
+                      if (!key().isEmpty() && online()) {
+                          askAi(rest.toString().trim());
+                          return;
+                      }
+                      say("tushunmadim");
                   }
-                  toast("Ilova topilmadi");
+
+                  private String key() {
+                  return getSharedPreferences("fox", MODE_PRIVATE).getString("key", "");
               }
+
+              private boolean online() {
+                  return getSystemService(ConnectivityManager.class).getActiveNetwork() != null;
+              }
+
+              private void askAi(String question) {
+                  String key = key();
+                  if (key.isEmpty() || !online()) {
+                      show("AI uchun internet va kalit kerak");
+                      return;
+                  }
+                  show("...");
+                  new Thread(() -> {
+                      try {
+                          String answer = ai.ask(key, lang, question);
+                          handler.post(() -> show(answer));
+                          try {
+                              byte[] wav = ai.voice(key, answer);
+                              handler.post(() -> play(wav));
+                          } catch (Exception e) {
+                              handler.post(() -> speak(answer));
+                          }
+                      } catch (Exception e) {
+                          handler.post(() -> show("AI javob bermadi: " + e.getMessage()));
+                      }
+                  }).start();
+              }
+
+              private void play(byte[] wav) {
+                  if (dead) return;
+                  try {
+                      java.io.File file = new java.io.File(getCacheDir(), "javob.wav");
+                      try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                          out.write(wav);
+                      }
+                      if (player != null) player.release();
+                      if (speech != null) speech.setPause(true);
+                      player = new MediaPlayer();
+                      player.setDataSource(file.getPath());
+                      player.setOnCompletionListener(x -> listenAgain());
+                      player.prepare();
+                      player.start();
+                  } catch (Exception e) {
+                      if (speech != null) speech.setPause(false);
+                      toast("Ovoz xatosi: " + e.getMessage());
+                  }
+              }
+
+              // Zaxira: telefonning o'z ovozi (ruscha va inglizcha)
+              private void speak(String text) {
+                  if (dead || lang.equals("uz")) {
+                      listenAgain();
+                      return;
+                  }
+                  tts.setLanguage(new java.util.Locale(lang));
+                  tts.setPitch(1.3f);
+                  tts.setOnUtteranceProgressListener(
+                          new android.speech.tts.UtteranceProgressListener() {
+                      @Override public void onStart(String id) { }
+                      @Override public void onDone(String id) {
+                          handler.post(() -> listenAgain());
+                      }
+                      @Override public void onError(String id) {
+                          handler.post(() -> listenAgain());
+                      }
+                  });
+                  if (speech != null) speech.setPause(true);
+                  int started = tts.speak(text,
+                          android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "a");
+                  if (started != android.speech.tts.TextToSpeech.SUCCESS) listenAgain();
+              }
+
+              // Javobdan keyin 15 soniya "Tulki"siz gapirsa bo'ladi
+              private void listenAgain() {
+                  if (dead) return;
+                  if (speech != null) speech.setPause(false);
+                  setArmed(true);
+                  handler.removeCallbacks(disarm);
+                  handler.postDelayed(disarm, 15000);
+              }
+
+              private void show(String text) {
+                  if (dead) return;
+                  if (!Settings.canDrawOverlays(this)) {
+                      toast(text);
+                      return;
+                  }
+                  hideCard();
+                  WindowManager wm = getSystemService(WindowManager.class);
+                  card = new android.widget.TextView(this);
+                  card.setText(text);
+                  card.setTextSize(16);
+                  card.setTextColor(0xFF7CFFB0);
+                  card.setBackgroundColor(0xF2031208);
+                  card.setPadding(40, 32, 40, 32);
+                  card.setOnClickListener(v -> hideCard());
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.BOTTOM;
+                  wm.addView(card, p);
+                  handler.postDelayed(hide, 25000);
+              }
+
+              private void hideCard() {
+                  handler.removeCallbacks(hide);
+                  if (card != null) {
+                      getSystemService(WindowManager.class).removeView(card);
+                      card = null;
+                  }
+              }
+
+              public static String clean(String s) {
+                      return s.toLowerCase().replaceAll("[\\s'`‘’ʻʼ.-]", "");
+                  }
+
+                  private boolean run(String command, String c) {
+                      if (command.startsWith("qidir ")) {
+                          return search(command.substring(6));
+                      }
+                      if (command.startsWith("yoz ")) {
+                          return screen(s -> s.write(command.substring(4)));
+                      }
+                      if (command.startsWith("bos ")) {
+                          return screen(s -> s.tap(clean(command.substring(4))));
+                      }
+                      if (c.startsWith("yubor")) {
+                          return screen(s -> s.tap("send", "yubor", "отправить"));
+                      }
+                      if (c.contains("orqaga")) return global(AccessibilityService.GLOBAL_ACTION_BACK);
+                      if (c.contains("boshekran") || c.contains("uyga")) {
+                          return global(AccessibilityService.GLOBAL_ACTION_HOME);
+                      }
+                      if (c.contains("oxirgiilova")) {
+                          return global(AccessibilityService.GLOBAL_ACTION_RECENTS);
+                      }
+                      if (c.contains("bildirish")) {
+                          return global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS);
+                      }
+                      if (c.contains("tezkor")) {
+                          return global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS);
+                      }
+                      if (c.contains("skrin") || c.contains("rasmgaol")) {
+                          return Build.VERSION.SDK_INT >= 28
+                                  && global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT);
+                      }
+                      if (c.contains("qulfla")) {
+                          return Build.VERSION.SDK_INT >= 28
+                                  && global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+                      }
+                      if (c.contains("pastga")) return screen(s -> s.scroll(true));
+                      if (c.contains("tepaga") || c.contains("yuqoriga")) {
+                          return screen(s -> s.scroll(false));
+                      }
+                      if (c.contains("fonar") || c.contains("chiroq")) return torch(!c.contains("ochir"));
+                      if (c.contains("ovoz")) {
+                          boolean down = c.contains("past") || c.contains("kamay");
+                          getSystemService(AudioManager.class).adjustStreamVolume(
+                                  AudioManager.STREAM_MUSIC,
+                                  down ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_RAISE,
+                                  AudioManager.FLAG_SHOW_UI);
+                          return true;
+                      }
+                      if (command.endsWith(" och")) {
+                          return openApp(Lang.latin(clean(command.substring(0, command.length() - 4))));
+                      }
+                      if (command.endsWith(" kir")) {
+                          String target = clean(command.substring(0, command.length() - 4))
+                                  .replaceAll("(larga|ga)$", "");
+                          return screen(s -> s.tap(target));
+                      }
+                      return false;
+                  }
+
+                  private boolean screen(Predicate<ControlService> action) {
+                      if (ControlService.instance == null) {
+                          toast("Ilovada “Boshqaruv ruxsati”ni yoqing");
+                          return true;
+                      }
+                      boolean ok = action.test(ControlService.instance);
+                      if (ok) say("bajarildi");
+                      return ok;
+                  }
+
+                  private boolean global(int action) {
+                      return screen(s -> s.performGlobalAction(action));
+                  }
+
+                  private boolean torch(boolean on) {
+                      try {
+                          CameraManager cameras = getSystemService(CameraManager.class);
+                          for (String id : cameras.getCameraIdList()) {
+                              Boolean flash = cameras.getCameraCharacteristics(id)
+                                      .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                              if (flash != null && flash) {
+                                  cameras.setTorchMode(id, on);
+                                  say("bajarildi");
+                                  return true;
+                              }
+                          }
+                      } catch (Exception e) {
+                          toast("Fonar xatosi: " + e.getMessage());
+                      }
+                      return false;
+                  }
+
+                  private boolean search(String query) {
+                      ConnectivityManager net = getSystemService(ConnectivityManager.class);
+                      if (net.getActiveNetwork() == null) {
+                          toast("Qidirish uchun internet kerak");
+                          return true;
+                      }
+                      say("bajarildi");
+                      startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+                              "https://www.google.com/search?q=" + Uri.encode(query)))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      return true;
+                  }
+
+                  private boolean openApp(String target) {
+                      target = target.replaceAll("ni$", "");
+                      String[][] aliases = {{"teleg", "telegram"}, {"telig", "telegram"},
+                              {"insta", "instagram"}, {"yutu", "youtube"}, {"vatsa", "whatsapp"},
+                              {"xrom", "chrome"}, {"kamera", "camera"}, {"galere", "gallery"},
+                              {"sozlama", "settings"}};
+                      String alias = target;
+                      for (String[] a : aliases) {
+                          if (target.contains(a[0])) alias = a[1];
+                      }
+                      PackageManager pm = getPackageManager();
+                      Intent launcher = new Intent(Intent.ACTION_MAIN)
+                              .addCategory(Intent.CATEGORY_LAUNCHER);
+                      ActivityInfo best = null;
+                      double bestScore = 0.6;
+                      for (ResolveInfo r : pm.queryIntentActivities(launcher, 0)) {
+                          String label = Lang.latin(clean(r.loadLabel(pm).toString()));
+                          double score = Math.max(match(target, label), match(alias, label));
+                          if (score > bestScore) {
+                              best = r.activityInfo;
+                              bestScore = score;
+                          }
+                      }
+                      if (best == null) {
+                          toast("Ilova topilmadi: " + target);
+                          return false;
+                      }
+                      say("bajarildi");
+                      startActivity(new Intent(launcher)
+                              .setClassName(best.packageName, best.name)
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      return true;
+                  }
+
+                  private double match(String a, String b) {
+                      if (a.isEmpty() || b.isEmpty()) return 0;
+                      int[] row = new int[b.length() + 1];
+                      for (int j = 0; j <= b.length(); j++) row[j] = j;
+                      for (int i = 1; i <= a.length(); i++) {
+                          int diagonal = row[0];
+                          row[0] = i;
+                          for (int j = 1; j <= b.length(); j++) {
+                              int above = row[j];
+                              int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                              row[j] = Math.min(diagonal + cost, Math.min(above, row[j - 1]) + 1);
+                              diagonal = above;
+                          }
+                      }
+                      return 1.0 - (double) row[b.length()] / Math.max(a.length(), b.length());
+                  }
 
               private void toast(String s) {
                   Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
@@ -536,31 +1200,49 @@ jobs:
                   if (recognizer != null) recognizer.close();
                   if (player != null) player.release();
                   if (bubble != null) windows.removeView(bubble);
+                  hideCard();
+                  if (tts != null) tts.shutdown();
                   super.onDestroy();
               }
           }
           EOF
 
-      - name: Ovoz modelini yuklash
+      - name: Ovoz modellarini yuklash
         run: |
-          curl -fL --retry 3 -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-uz-0.22.zip
-          unzip -q model.zip
-          mv vosk-model-small-uz-0.22 app/src/main/assets/model-uz
-          echo "uz-0.22" > app/src/main/assets/model-uz/uuid
+          model() {
+            curl -fL --retry 3 -o m.zip "https://alphacephei.com/vosk/models/$2.zip"
+            unzip -q m.zip
+            mv "$2" "app/src/main/assets/model-$1"
+            echo "$2" > "app/src/main/assets/model-$1/uuid"
+            rm m.zip
+          }
+          model uz vosk-model-small-uz-0.22
+          model ru vosk-model-small-ru-0.22
+          model en vosk-model-small-en-us-0.15
 
       - name: Qizcha ovozini tayyorlash
         run: |
           pip install edge-tts
-          mkdir -p app/src/main/assets/ovoz
+          mkdir -p app/src/main/assets/ovoz-uz app/src/main/assets/ovoz-ru app/src/main/assets/ovoz-en
           gapir() {
-            edge-tts --voice uz-UZ-MadinaNeural --pitch=+25Hz --rate=+5% \
-              --text "$2" --write-media "app/src/main/assets/ovoz/$1.mp3"
+            edge-tts --voice "$2" --pitch="$3" --text "$5" \
+              --write-media "app/src/main/assets/ovoz-$1/$4.mp3"
           }
-          gapir salom "Salom! Men Svitti Foksman."
-          gapir eshitaman "Eshitaman!"
-          gapir telegram "Xo'p, Telegramni ochyapman."
-          gapir instagram "Xo'p, Instagramni ochyapman."
-          gapir tushunmadim "Kechirasiz, tushunmadim."
+          uz() { gapir uz uz-UZ-MadinaNeural +25Hz "$1" "$2"; }
+          ru() { gapir ru ru-RU-SvetlanaNeural +25Hz "$1" "$2"; }
+          en() { gapir en en-US-AnaNeural +0Hz "$1" "$2"; }
+          uz salom "Salom! Men Svitti Foksman."
+          uz eshitaman "Eshitaman!"
+          uz tushunmadim "Kechirasiz, tushunmadim."
+          uz bajarildi "Bajarildi!"
+          ru salom "Привет! Я Свити Фокс."
+          ru eshitaman "Слушаю!"
+          ru tushunmadim "Прости, я не поняла."
+          ru bajarildi "Готово!"
+          en salom "Hi! I am Sweety Fox."
+          en eshitaman "I'm listening!"
+          en tushunmadim "Sorry, I didn't get that."
+          en bajarildi "Done!"
 
       - name: APK yig'ish
         run: gradle assembleDebug --no-daemon
@@ -569,4 +1251,3 @@ jobs:
         with:
           name: sweetyfox-apk
           path: app/build/outputs/apk/debug/app-debug.apk
- 
